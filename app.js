@@ -462,6 +462,16 @@ async function openDetail(type, id) {
     await store.put({ ...it, ...base, seasons: seasons.map(({ n, count }) => ({ n, count })), total, watched, status });
   }
 
+  // Episodios ya emitidos y sin marcar anteriores a T{n}·E{e}, incluidas las temporadas previas.
+  function unseenBefore(n, e) {
+    const watched = item()?.watched || {};
+    const before = seasons.filter((s) => s.n < n)
+      .flatMap((s) => Array.from({ length: Math.min(s.count, seasonAired(s)) }, (_, i) => `s${s.n}e${i + 1}`));
+    const same = [...dlg.querySelectorAll(`#eps-${n} .ep:not(.future) [data-ep]`)].map((c) => c.dataset.ep)
+      .filter((k) => +k.split("e")[1] < e);
+    return [...before, ...same].filter((k) => !watched[k]);
+  }
+
   draw();
   refreshDetail = refresh;
   dlg.onclick = async (ev) => {
@@ -504,9 +514,37 @@ async function openDetail(type, id) {
   dlg.onchange = async (ev) => {
     const k = ev.target.dataset?.ep;
     if (!k) return;
-    await setWatched({ [k]: ev.target.checked });
+    const checked = ev.target.checked;
+    const [n, e] = k.slice(1).split("e").map(Number);
+    const prev = checked ? unseenBefore(n, e) : [];
+    // El episodio se guarda ya; la pregunta no espera a que responda el servidor.
+    const saved = setWatched({ [k]: checked });
+    if (prev.length && await askPrevious(prev, n, e)) await setWatched(Object.fromEntries([...prev, k].map((x) => [x, true])));
+    await saved;
   };
   currentLoadEpisodes = loadEpisodes;
+}
+
+// Pregunta si marcar también los episodios anteriores. Cerrar sin elegir equivale a "Solo este".
+function askPrevious(prev, n, e) {
+  const dlg = $("#ask");
+  const one = prev.length === 1;
+  const older = prev.some((k) => !k.startsWith(`s${n}e`));
+  dlg.innerHTML = `
+    <form method="dialog" class="sheet pad">
+      <h2 id="askTitle">¿Marcar también ${one ? "el episodio anterior" : "los episodios anteriores"}?</h2>
+      <p class="sub">Has marcado T${n} · E${e}. Antes ${one ? "queda 1 episodio" : `quedan ${prev.length} episodios`} sin marcar${older ? ", contando temporadas previas" : ""}.</p>
+      <div class="status">
+        <button value="yes" class="on">${one ? "Sí, marcarlo" : `Sí, marcar los ${prev.length}`}</button>
+        <button value="no">No, solo este</button>
+      </div>
+    </form>`;
+  dlg.returnValue = "";
+  return new Promise((resolve) => {
+    dlg.onclick = (ev) => { if (ev.target === dlg) dlg.close("no"); };
+    dlg.onclose = () => resolve(dlg.returnValue === "yes");
+    dlg.showModal();
+  });
 }
 
 const fmtDate = (s) => new Date(s).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" });

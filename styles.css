@@ -169,3 +169,8 @@ h1 { color: #D9A21B; }
 @media (max-width: 600px) {
   #q, #platformFilter, .emailform input { font-size: 16px; }
 }
+
+/* Pregunta al marcar un episodio */
+#ask { max-width: 440px; }
+#ask .status { margin-top: 16px; }
+@media (max-width: 600px) { #ask { max-width: 100%; } }
