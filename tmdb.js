@@ -50,21 +50,32 @@ export async function season(id, n) {
   return get(`/tv/${id}/season/${n}`);
 }
 
-// Plataformas en España (suscripción), marcando las tuyas.
-export function providers(detail) {
-  const es = detail?.["watch/providers"]?.results?.[REGION];
-  const flat = es?.flatrate || [];
-  return flat.map((p) => ({
-    name: p.provider_name,
-    logo: IMG(p.logo_path, "w92"),
-    mine: myLabel(p.provider_name),
-  }));
+// Plataformas en España: suscripción y también gratuitas (3Cat, RTVE Play…).
+function offers(detail) {
+  const es = detail?.["watch/providers"]?.results?.[REGION] || {};
+  return [...(es.flatrate || []), ...(es.free || []), ...(es.ads || [])];
+}
+// Nombre sin plan ni tienda: "Netflix Standard with Ads" y "HBO Max Amazon Channel" son Netflix y HBO Max.
+const plainName = (name) => name.replace(/\s+(amazon channel|apple tv channel)\s*$/i, "").replace(/\s+((standard|basic)\s+)?with ads\s*$/i, "").trim();
+// Nombre de la plataforma tal como sale en Ajustes, o null si no está en la lista.
+export function platformOf(name) {
+  const n = plainName(name).toLowerCase();
+  if (n.endsWith(" store")) return null; // alquiler y compra
+  return ALL_PLATFORMS.find((p) => p.match.some((m) => n === m || n.startsWith(`${m} `)))?.label || null;
+}
+export function myLabel(name) {
+  const label = platformOf(name);
+  return label && mine.includes(label) ? label : null;
 }
 
-export function myLabel(name) {
-  const n = name.toLowerCase();
-  const hit = ALL_PLATFORMS.filter((p) => mine.includes(p.label)).find((p) => p.match.some((m) => (m === "max" ? n === "max" : n.includes(m))));
-  return hit ? hit.label : null;
+// Dónde está un título, una vez por plataforma y marcando las tuyas.
+export function providers(detail) {
+  const out = new Map();
+  for (const p of offers(detail)) {
+    const name = platformOf(p.provider_name) || plainName(p.provider_name);
+    if (!out.has(name)) out.set(name, { name, logo: IMG(p.logo_path, "w92"), mine: myLabel(p.provider_name) });
+  }
+  return [...out.values()];
 }
 
 export async function trending(page = 1) {
@@ -99,7 +110,7 @@ export async function discoverNew(type, providerIds, days) {
   const data = await get(`/discover/${type}`, {
     watch_region: REGION,
     with_watch_providers: providerIds.join("|"),
-    with_watch_monetization_types: "flatrate",
+    with_watch_monetization_types: "flatrate|free|ads",
     [`${dateKey}.gte`]: from,
     [`${dateKey}.lte`]: today,
     sort_by: "popularity.desc",
@@ -109,7 +120,5 @@ export async function discoverNew(type, providerIds, days) {
 
 // Todas las plataformas conocidas (de la lista de España) en las que está un título.
 export function platformLabels(detail) {
-  const es = detail?.["watch/providers"]?.results?.[REGION];
-  const names = (es?.flatrate || []).map((p) => p.provider_name.toLowerCase());
-  return ALL_PLATFORMS.filter((p) => names.some((n) => p.match.some((m) => (m === "max" ? n === "max" : n.includes(m))))).map((p) => p.label);
+  return [...new Set(offers(detail).map((p) => platformOf(p.provider_name)).filter(Boolean))];
 }

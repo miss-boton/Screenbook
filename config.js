@@ -5,22 +5,42 @@ export const REGION = "ES";
 export const LANG = "es-ES";
 
 // Plataformas disponibles en España. Cada persona elige las suyas en Ajustes.
-// Se reconocen por el nombre que usa TMDB.
+// "match": cómo se llama en TMDB (en minúsculas), sin el plan ni "Amazon Channel".
+// Si añades o cambias alguna, sube PROV_V en app.js.
 export const ALL_PLATFORMS = [
-  { label: "Movistar+", match: ["movistar"] },
+  { label: "Movistar+", match: ["movistar plus+", "movistar plus"] },
   { label: "Netflix", match: ["netflix"] },
-  { label: "Prime Video", match: ["amazon prime video", "prime video"] },
+  { label: "Prime Video", match: ["amazon prime video"] },
   { label: "HBO Max", match: ["hbo max", "max"] },
-  { label: "Apple TV+", match: ["apple tv"] },
-  { label: "SkyShowtime", match: ["skyshowtime"] },
-  { label: "Atresplayer", match: ["atresplayer"] },
+  { label: "Apple TV+", match: ["apple tv", "apple tv+", "apple tv plus"] },
+  { label: "SkyShowtime", match: ["skyshowtime", "sky showtime"] },
+  { label: "Atresplayer", match: ["atres player", "atresplayer"] },
   { label: "Disney+", match: ["disney plus", "disney+"] },
   { label: "Filmin", match: ["filmin"] },
   { label: "RTVE Play", match: ["rtve"] },
-  { label: "Rakuten TV", match: ["rakuten"] },
+  { label: "Mediaset Infinity", match: ["infinity+", "infinity", "mediaset infinity", "mitele"] },
+  { label: "3Cat", match: ["3cat"] },
+  { label: "FlixOlé", match: ["flixolé"] },
+  { label: "Rakuten TV", match: ["rakuten tv"] },
   { label: "Mubi", match: ["mubi"] },
   { label: "Crunchyroll", match: ["crunchyroll"] },
-  { label: "Pluto TV", match: ["pluto"] },
+  { label: "Pluto TV", match: ["pluto tv"] },
+  { label: "Tivify", match: ["tivify"] },
+  { label: "Acontra+", match: ["acontra plus", "acontra+"] },
+  { label: "AMC+", match: ["amc+", "amc plus"] },
+  { label: "MGM+", match: ["mgm plus", "mgm+"] },
+  { label: "Acorn TV", match: ["acorn tv", "acorntv"] },
+  { label: "Runtime", match: ["runtime"] },
+  { label: "Plex", match: ["plex"] },
+  { label: "Arte", match: ["arte"] },
+  { label: "CaixaForum+", match: ["caixaforum+"] },
+  { label: "Hayu", match: ["hayu"] },
+  { label: "Rakuten Viki", match: ["rakuten viki"] },
+  { label: "fuboTV", match: ["fubotv"] },
+  { label: "AGalega", match: ["agalega"] },
+  { label: "CanalSur Más", match: ["canalsurmas"] },
+  { label: "IB3", match: ["tot ib3"] },
+  { label: "Telemadrid", match: ["tlmad"] },
 ];
 // Plataformas marcadas por defecto para una persona nueva.
 export const DEFAULT_PLATFORMS = ["Movistar+", "Netflix", "Prime Video", "HBO Max", "Apple TV+", "SkyShowtime", "Atresplayer", "Disney+"];
