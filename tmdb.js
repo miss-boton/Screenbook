@@ -83,6 +83,12 @@ export async function trending(page = 1) {
   return data.results.filter((r) => r.media_type === "tv" || r.media_type === "movie").map((r) => brief(r));
 }
 
+// Títulos que TMDB recomienda a partir de otro.
+export async function recommendations(type, id) {
+  const data = await get(`/${type}/${id}/recommendations`);
+  return (data.results || []).map((r) => brief(r, type));
+}
+
 // Para importar: TheTVDB (ids de TV Time) -> TMDB, y búsqueda de películas.
 export async function findByTvdb(tvdbId) {
   const data = await get(`/find/${tvdbId}`, { external_source: "tvdb_id" });

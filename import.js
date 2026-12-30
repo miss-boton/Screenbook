@@ -55,7 +55,7 @@ export async function importTvTime(data, store, onProgress) {
     else if (seen >= airedCount(d, seasons) && ended) status = "seen";
     else if (seen >= airedCount(d, seasons) || recent) status = "watching";
     else status = "paused"; // empezada y sin actividad en el último año
-    return { ...tmdb.brief(d, "tv"), key: `tv:${d.id}`, status, watched, seasons, total: totalEps,
+    return { ...tmdb.brief(d, "tv"), key: `tv:${d.id}`, lang: d.original_language, status, watched, seasons, total: totalEps,
       favorite: !!s.favorite, addedAt: now, updatedAt: lastDate ? new Date(lastDate).getTime() : now, from: "tvtime" };
   }, tick);
   base = series.length;
@@ -64,7 +64,7 @@ export async function importTvTime(data, store, onProgress) {
   const movieItems = await pool(movies, 6, async (m) => {
     const hit = await tmdb.searchMovie(m.name, m.year);
     if (!hit) { result.missing.push(`${m.name}${m.year ? ` (${m.year})` : ""}`); return null; }
-    return { ...tmdb.brief(hit, "movie"), key: `movie:${hit.id}`, status: m.watched ? "seen" : "pending",
+    return { ...tmdb.brief(hit, "movie"), key: `movie:${hit.id}`, lang: hit.original_language, status: m.watched ? "seen" : "pending",
       watched: {}, watchedOn: m.watched_on || null, addedAt: now,
       updatedAt: m.watched_on ? new Date(m.watched_on).getTime() : now, from: "tvtime" };
   }, tick);

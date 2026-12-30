@@ -4,6 +4,7 @@ import { ALL_PLATFORMS, DEFAULT_PLATFORMS, FIREBASE } from "./config.js";
 import { initFirebase } from "./firebase-store.js";
 import { importTvTime, importTvTimeLists } from "./import.js";
 import { buildNews } from "./news.js";
+import { buildDiscover } from "./discover.js";
 
 let store = null;
 let settings = { platforms: DEFAULT_PLATFORMS };
@@ -133,7 +134,7 @@ function ensureDetails(main, blocking) {
       provTried.add(it.key);
       try {
         const d = await tmdb.details(it.type, it.id);
-        patches.set(it.key, { prov: tmdb.platformLabels(d), provAt: Date.now(), provV: PROV_V, date: detailDate(d) });
+        patches.set(it.key, { prov: tmdb.platformLabels(d), provAt: Date.now(), provV: PROV_V, date: detailDate(d), lang: d.original_language });
         if (patches.size >= 100) await flush();
       } catch { job.failed.add(it.key); }
       const total = tabItems().length, done = total - pendingDetails().length;
@@ -277,24 +278,48 @@ function askEmails(msg) {
 }
 const briefOf = (i) => ({ key: i.key, id: i.id, type: i.type, title: i.title, poster: i.poster || "", year: i.year || "" });
 
+// ---------- Descubrir ----------
+// Se calcula una vez y se guarda 30 minutos; se rehace si cambian tus plataformas.
+let discoverCache = null, discoverJob = null;
 async function renderDiscover(main) {
   if (!tmdb.hasKey()) {
-    main.innerHTML = `<div class="empty"><p>Falta la clave de TMDB para ver tendencias.</p></div>`;
+    main.innerHTML = `<div class="empty"><p>Falta la clave de TMDB para ver sugerencias.</p></div>`;
     return;
   }
-  main.innerHTML = `<p class="hint">Lo más visto esta semana que aún no tienes en Screenbook</p><div class="grid" id="trend"></div>`;
+  const fresh = discoverCache && Date.now() - discoverCache.at < 30 * 60e3;
+  if (discoverCache) drawDiscover(main, discoverCache.data);
+  else if (!$("#discTxt")) main.innerHTML = `<p class="hint" id="discTxt">Buscando sugerencias a partir de tus títulos…</p>`;
+  if (fresh || discoverJob) return;
+  const job = discoverJob = {};
   try {
-    const pages = await Promise.all([1, 2, 3, 4].map((p) => tmdb.trending(p)));
-    const seenKeys = new Set();
-    const list = pages.flat().filter((r) => {
-      const k = `${r.type}:${r.id}`;
-      if (seenKeys.has(k) || store.get(k)) return false;
-      seenKeys.add(k); return true;
-    }).filter((r) => typeFilter === "all" || r.type === typeFilter).slice(0, 40);
-    $("#trend").innerHTML = list.length ? list.map((r) => card(r)).join("") : `<p class="hint">Ya tienes todo lo más visto de la semana.</p>`;
+    const { found, ...data } = await buildDiscover(store.all(), (n, total) => {
+      const t = $("#discTxt");
+      if (t) t.textContent = `Analizando lo que has visto (solo la primera vez): ${n} de ${total}…`;
+    });
+    // El idioma de cada título se guarda para no volver a consultarlo.
+    const list = Object.entries(found).filter(([k]) => store.get(k)).map(([k, lang]) => ({ ...store.get(k), lang }));
+    if (list.length) store.putMany(list).catch((e) => console.error(e));
+    if (discoverJob !== job) return;
+    discoverCache = { at: Date.now(), data };
+    if (tab === "discover") drawDiscover(main, data);
   } catch (e) {
-    main.innerHTML = `<div class="empty"><p>No se pudo cargar TMDB (${esc(e.message)}).</p></div>`;
-  }
+    if (discoverJob === job && tab === "discover" && !discoverCache) main.innerHTML = `<div class="empty"><p>No se pudieron cargar las sugerencias (${esc(e.message)}).</p></div>`;
+  } finally { if (discoverJob === job) discoverJob = null; }
+}
+function drawDiscover(main, d) {
+  // Lo que añadas desaparece de las sugerencias sin tener que recalcularlas.
+  const visible = (list) => list.filter((x) => !store.get(`${x.item.type}:${x.item.id}`) && (typeFilter === "all" || x.item.type === typeFilter));
+  const block = (title, list, hint = "") => list.length ? `
+    <section class="news"><h3>${title}</h3>${hint ? `<p class="hint">${hint}</p>` : ""}
+      <div class="grid">${list.map((x) => card(x.item, x.note, x.why ? `Afín a ${x.why}` : "")).join("")}</div>
+    </section>` : "";
+  main.innerHTML =
+    block("Series para ti en tus plataformas", visible(d.tv)) +
+    block("Películas para ti en tus plataformas", visible(d.movie)) +
+    block("Series para ti fuera de tus plataformas", visible(d.otherTv)) +
+    block("Películas para ti fuera de tus plataformas", visible(d.otherMovie)) +
+    block("Tendencias de la semana en TMDB", visible(d.trending).slice(0, 24), "Lo que más interés despierta entre los usuarios de TMDB en todo el mundo, no lo más visto en España. Solo en idiomas en los que ya has visto algo.")
+    || `<div class="empty"><p>Aún no hay sugerencias. Añade o marca como vistas algunas series o películas.</p></div>`;
 }
 
 // ---------- Búsqueda ----------
@@ -346,7 +371,7 @@ async function openDetail(type, id) {
 
   const provs = tmdb.providers(d);
   const mine = provs.filter((p) => p.mine);
-  if (item()) store.put({ ...item(), prov: tmdb.platformLabels(d), provAt: Date.now(), provV: PROV_V, date: detailDate(d) });
+  if (item()) store.put({ ...item(), prov: tmdb.platformLabels(d), provAt: Date.now(), provV: PROV_V, date: detailDate(d), lang: d.original_language });
   const lastAired = d.last_episode_to_air;
   const nextAir = d.next_episode_to_air;
 
@@ -591,7 +616,7 @@ function openSettings() {
     settings = { ...settings, platforms: chosen };
     store.saveSettings(settings).catch((e) => alertBox(`No se pudieron guardar los ajustes: ${e.message}`));
     tmdb.setMyPlatforms(chosen);
-    newsCache = null;
+    newsCache = discoverCache = discoverJob = null;
     renderList();
   };
   dlg.showModal();
