@@ -36,7 +36,7 @@ function nextEpisode(item) {
   return null;
 }
 
-function card(item, note = "") {
+function card(item, note = "", when = "") {
   const p = progressOf(item);
   const pct = p && p.total ? Math.round((p.done / p.total) * 100) : 0;
   const next = item.status === "watching" ? nextEpisode(item) : null;
@@ -47,7 +47,8 @@ function card(item, note = "") {
       </div>
       <div class="meta">
         <strong>${esc(item.title)}</strong>
-        <small>${esc(item.year || "")}${next ? ` · Sigue: ${next}` : ""}</small>
+        <small>${esc(when || item.year || "")}</small>
+        ${next ? `<small>Sigue: ${next}</small>` : ""}
         ${note ? `<small class="note">${esc(note)}</small>` : ""}
         ${p && p.total ? `<div class="bar"><i style="width:${pct}%"></i></div><small>${p.done}/${p.total} episodios</small>` : ""}
       </div>
@@ -55,9 +56,7 @@ function card(item, note = "") {
 }
 
 function renderList() {
-  const inTab = Object.values(store.all())
-    .filter((i) => i.status === tab && (typeFilter === "all" || i.type === typeFilter))
-    .sort((a, b) => sortDate(b).localeCompare(sortDate(a)));
+  const inTab = tabItems().sort(byDate);
   const items = inTab.filter(platformMatch);
   const counts = Object.fromEntries(STATUSES.map((s) => [s.id, 0]));
   Object.values(store.all()).forEach((i) => counts[i.status] != null && counts[i.status]++);
@@ -72,10 +71,10 @@ function renderList() {
   const main = $("#main");
   if (tab === "discover") return renderDiscover(main);
   if (tab === "news") return renderNews(main);
-  if (tab === "lists") return renderLists(main);
-  if (ensureDetails(inTab, main, platformFilter !== "all")) return;
+  if (tab === "lists") { ensureDetails(main, false); return renderLists(main); }
+  if (ensureDetails(main, platformFilter !== "all")) return;
   main.innerHTML = items.length
-    ? `${provJob ? `<p class="hint" id="provTxt">Actualizando fechas y plataformas…</p>` : ""}<div class="grid">${items.map((i) => card(i)).join("")}</div>`
+    ? `${provJob ? `<p class="hint" id="provTxt">Actualizando fechas y plataformas…</p>` : ""}<div class="grid">${items.map((i) => card(i, "", dateLabel(i))).join("")}</div>`
     : platformFilter !== "all"
       ? `<div class="empty"><p>Nada en <b>${STATUSES.find((s) => s.id === tab).label}</b> ${platformFilter === "none" ? "fuera de tus plataformas" : `en ${esc(platformFilter)}`}.</p></div>`
       : `<div class="empty"><p>Aún no hay nada en <b>${STATUSES.find((s) => s.id === tab).label}</b>.</p><p>Busca una serie o película arriba para añadirla.</p></div>`;
@@ -83,11 +82,20 @@ function renderList() {
 
 // Orden: películas por fecha de estreno y series por fecha del último episodio, de más reciente a más antiguo.
 const sortDate = (i) => i.date || (i.year ? `${i.year}-01-01` : "");
+const byDate = (a, b) => sortDate(b).localeCompare(sortDate(a)) || a.title.localeCompare(b.title);
+const dateLabel = (i) => !i.date ? "" : i.type === "tv" ? `Último ep.: ${fmtDate(i.date)}` : `Estreno: ${fmtDate(i.date)}`;
 const detailDate = (d) => d.last_episode_to_air?.air_date || d.last_air_date || d.release_date || d.first_air_date || "";
+
+// Títulos de la pestaña abierta, con el filtro Series / Películas aplicado.
+function tabItems() {
+  const list = tab === "lists" ? (currentList ? listItems(currentList) : []) : Object.values(store.all()).filter((i) => i.status === tab);
+  return list.filter((i) => typeFilter === "all" || i.type === typeFilter);
+}
 
 // ---------- Filtro por plataforma ----------
 // Cada título guarda en "prov" las plataformas (de la lista de España) donde está, y cuándo se comprobó.
 const PROV_TTL = 7 * 864e5;
+const PROV_V = 2; // súbelo al cambiar ALL_PLATFORMS para que se vuelvan a comprobar los títulos
 function platformMatch(i) {
   if (platformFilter === "all") return true;
   const mine = (i.prov || []).filter((p) => settings.platforms.includes(p));
@@ -102,57 +110,66 @@ function renderPlatformSelect() {
   sel.innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}" ${v === platformFilter ? "selected" : ""}>${esc(l)}</option>`).join("");
 }
 let provJob = null;
-// Completa plataformas y fecha de cada título (una vez por semana). Si "blocking", espera antes de mostrar la lista.
-function ensureDetails(list, main, blocking) {
-  const stale = list.filter((i) => !i.provAt || i.date === undefined || Date.now() - i.provAt > PROV_TTL);
-  if (!stale.length) return false;
+const provTried = new Set(); // comprobados en esta visita: si uno falla, no se reintenta en bucle
+const isStale = (i) => !i.provAt || i.provV !== PROV_V || i.date === undefined || Date.now() - i.provAt > PROV_TTL;
+const pendingDetails = () => tabItems().filter((i) => isStale(i) && !provTried.has(i.key) && store.get(i.key));
+// Completa plataformas y fecha de cada título (una vez por semana), siempre de la pestaña abierta:
+// si cambias de pestaña a medias, sigue por la nueva. Si "blocking", espera antes de mostrar la lista.
+function ensureDetails(main, blocking) {
+  const left = pendingDetails().length;
+  if (!left && !(provJob && blocking && tabItems().some((i) => isStale(i) && !provJob.failed.has(i.key)))) return false;
+  if (blocking && !$("#provBar")) main.innerHTML = `<p class="hint" id="provTxt">Comprobando en qué plataformas está cada título…</p><div class="bar big"><i id="provBar" style="width:0"></i></div>`;
   if (provJob) return blocking;
-  if (blocking) main.innerHTML = `<p class="hint" id="provTxt">Comprobando en qué plataformas está cada título: 0 de ${stale.length}…</p><div class="bar big"><i id="provBar" style="width:0"></i></div>`;
-  provJob = (async () => {
-    let done = 0, i = 0;
-    const out = [];
-    async function worker() {
-      while (i < stale.length) {
-        const it = stale[i++];
-        try {
-          const d = await tmdb.details(it.type, it.id);
-          out.push({ ...store.get(it.key), prov: tmdb.platformLabels(d), provAt: Date.now(), date: detailDate(d) });
-          if (out.length >= 100) await store.putMany(out.splice(0).filter((x) => x.key));
-        } catch {}
-        done++;
-        const t = $("#provTxt"), b = $("#provBar");
-        if (t) t.textContent = `${blocking ? "Comprobando en qué plataformas está cada título" : "Actualizando fechas y plataformas"}: ${done} de ${stale.length}…`;
-        if (b) b.style.width = `${Math.round((done / stale.length) * 100)}%`;
-      }
+  const job = provJob = { failed: new Set() };
+  const patches = new Map();
+  // Se mezcla con lo último guardado, para no pisar lo que marques mientras tanto.
+  const flush = async () => {
+    const batch = [...patches]; patches.clear();
+    const list = batch.filter(([k]) => store.get(k)).map(([k, p]) => ({ ...store.get(k), ...p }));
+    if (list.length) await store.putMany(list).catch((e) => { batch.forEach(([k]) => job.failed.add(k)); console.error(e); });
+  };
+  const worker = async () => {
+    for (let it; (it = pendingDetails()[0]);) {
+      provTried.add(it.key);
+      try {
+        const d = await tmdb.details(it.type, it.id);
+        patches.set(it.key, { prov: tmdb.platformLabels(d), provAt: Date.now(), provV: PROV_V, date: detailDate(d) });
+        if (patches.size >= 100) await flush();
+      } catch { job.failed.add(it.key); }
+      const total = tabItems().length, done = total - pendingDetails().length;
+      const t = $("#provTxt"), b = $("#provBar");
+      if (t) t.textContent = `${b ? "Comprobando en qué plataformas está cada título" : "Actualizando fechas y plataformas"}: ${done} de ${total}…`;
+      if (b) b.style.width = `${Math.round((done / total) * 100)}%`;
     }
-    await Promise.all(Array.from({ length: 6 }, worker));
-    await store.putMany(out.filter((x) => x.key));
-  })().finally(() => { provJob = null; renderList(); });
+  };
+  Promise.all(Array.from({ length: 6 }, worker)).then(flush).finally(() => { provJob = null; if (!$("#detail").open) renderList(); });
   return blocking;
 }
 
 // ---------- Novedades ----------
 let newsCache = null;
 async function renderNews(main) {
-  if (newsCache && Date.now() - newsCache.at < 10 * 60e3) return drawNews(main, newsCache.data);
-  main.innerHTML = `<p class="hint">Revisando tus series y tus plataformas…</p>`;
+  // Con datos anteriores se muestran ya, y se actualizan por detrás sin mover la página.
+  if (newsCache) drawNews(main, newsCache.data);
+  if (newsCache && !newsCache.stale && Date.now() - newsCache.at < 10 * 60e3) return;
+  if (!newsCache) main.innerHTML = `<p class="hint">Revisando tus series y tus plataformas…</p>`;
   try {
     const data = await buildNews(store.all());
     newsCache = { at: Date.now(), data };
     if (tab === "news") drawNews(main, data);
-  } catch (e) { main.innerHTML = `<div class="empty"><p>No se pudieron cargar las novedades (${esc(e.message)}).</p></div>`; }
+  } catch (e) { if (tab === "news" && !newsCache) main.innerHTML = `<div class="empty"><p>No se pudieron cargar las novedades (${esc(e.message)}).</p></div>`; }
 }
 function drawNews(main, n) {
-  const block = (title, list, empty) => `
+  const block = (type, title, list, empty) => typeFilter !== "all" && typeFilter !== type ? "" : `
     <section class="news"><h3>${title}</h3>
       ${list.length ? `<div class="grid">${list.map((x) => card(x.item, x.note)).join("")}</div>` : `<p class="hint">${empty}</p>`}
     </section>`;
   main.innerHTML =
-    block("Temporadas completas para ver", n.complete, "Ninguna de tus series ha terminado temporada en los últimos dos meses.") +
-    block("Episodios nuevos", n.fresh, "No hay episodios nuevos esta semana en tus series.") +
-    block("Próximos estrenos", n.upcoming, "Nada previsto en las próximas semanas.") +
-    block("Series nuevas en tus plataformas", n.newShows, "Sin novedades ahora mismo.") +
-    block("Películas nuevas en tus plataformas", n.newMovies, "Sin novedades ahora mismo.");
+    block("tv", "Temporadas completas para ver", n.complete, "Ninguna de tus series ha terminado temporada en los últimos dos meses.") +
+    block("tv", "Episodios nuevos", n.fresh, "No hay episodios nuevos esta semana en tus series.") +
+    block("tv", "Próximos estrenos", n.upcoming, "Nada previsto en las próximas semanas.") +
+    block("tv", "Series nuevas en tus plataformas", n.newShows, "Sin novedades ahora mismo.") +
+    block("movie", "Películas nuevas en tus plataformas", n.newMovies, "Sin novedades ahora mismo.");
 }
 
 // ---------- Listas propias y compartidas ----------
@@ -189,7 +206,7 @@ function renderLists(main) {
       ${store.mode === "firebase" ? `<button class="link" data-listact="share">${sh ? "Añadir persona" : "Compartir"}</button>` : ""}
       <button class="link danger" data-listact="delete">${sh && sh.owner !== me ? "Salir de la lista" : "Eliminar lista"}</button>
     </div>
-    ${items.length ? `<div class="grid">${items.sort((a, b) => a.title.localeCompare(b.title)).map((i) => card(i)).join("")}</div>` : `<p class="hint">Esta lista está vacía.</p>`}`;
+    ${items.length ? `<div class="grid">${items.sort(byDate).map((i) => card(i, "", dateLabel(i))).join("")}</div>` : `<p class="hint">Esta lista está vacía.</p>`}`;
 }
 
 async function listAction(act) {
@@ -307,9 +324,11 @@ function onSearch(q) {
 
 // ---------- Ficha ----------
 let currentLoadEpisodes = null;
+let refreshDetail = null;
 async function openDetail(type, id) {
   $("#results").hidden = true;
   const dlg = $("#detail");
+  refreshDetail = null;
   dlg.innerHTML = `<div class="sheet"><p class="hint">Cargando…</p></div>`;
   if (!dlg.open) dlg.showModal();
   let d;
@@ -327,7 +346,7 @@ async function openDetail(type, id) {
 
   const provs = tmdb.providers(d);
   const mine = provs.filter((p) => p.mine);
-  if (item()) store.put({ ...item(), prov: tmdb.platformLabels(d), provAt: Date.now(), date: detailDate(d) });
+  if (item()) store.put({ ...item(), prov: tmdb.platformLabels(d), provAt: Date.now(), provV: PROV_V, date: detailDate(d) });
   const lastAired = d.last_episode_to_air;
   const nextAir = d.next_episode_to_air;
 
@@ -349,20 +368,42 @@ async function openDetail(type, id) {
         <h3>Dónde verla en España</h3>
         ${provs.length ? `<div class="chips">${provs.map((p) => `<span class="chip ${p.mine ? "mine" : ""}">${p.logo ? `<img src="${p.logo}" alt="">` : ""}${esc(p.name)}</span>`).join("")}</div>
           ${mine.length ? "" : `<p class="warn">No está en tus plataformas.</p>`}`
-          : `<p class="warn">No está incluida en ninguna plataforma de suscripción en España.</p>`}
+          : `<p class="warn">No está incluida en ninguna plataforma en España (solo alquiler o compra, si acaso).</p>`}
       </section>
       <section class="status">
-        ${STATUSES.map((s) => `<button data-status="${s.id}" class="${it?.status === s.id ? "on" : ""}">${s.label}</button>`).join("")}
-        ${it ? `<button data-status="remove" class="ghost">Quitar</button>` : ""}
+        ${statusButtons(it)}
       </section>
       <section>
         <h3>Mis listas</h3>
-        <div class="listchips small">${listIds().map((l) => `<button data-togglelist="${esc(l)}" class="${inList(l, key) ? "on" : ""}">${esc(listLabel(l))}</button>`).join("")}
-          <button data-newlist class="ghost">+ Nueva lista</button></div>
+        <div class="listchips small">${listButtons()}</div>
       </section>
       ${d.overview ? `<section><p class="overview">${esc(d.overview)}</p></section>` : ""}
       ${type === "tv" ? `<section><h3>Temporadas</h3>${seasons.map((s) => seasonRow(s, it)).join("")}</section>` : ""}
     </div>`;
+  }
+
+  function statusButtons(it) {
+    return STATUSES.map((s) => `<button data-status="${s.id}" class="${it?.status === s.id ? "on" : ""}">${s.label}</button>`).join("")
+      + (it ? `<button data-status="remove" class="ghost">Quitar</button>` : "");
+  }
+  function listButtons() {
+    return listIds().map((l) => `<button data-togglelist="${esc(l)}" class="${inList(l, key) ? "on" : ""}">${esc(listLabel(l))}</button>`).join("")
+      + `<button data-newlist class="ghost">+ Nueva lista</button>`;
+  }
+  const seenIn = (s, it) => Array.from({ length: s.count }, (_, i) => it?.watched?.[`s${s.n}e${i + 1}`]).filter(Boolean).length;
+  const markLabel = (s, seen) => (seen === s.count ? "Desmarcar temporada" : "Marcar temporada como vista");
+
+  // Actualiza solo lo que cambia, sin redibujar la ficha: así la página no se mueve.
+  function refresh() {
+    const it = item();
+    $(".status", dlg).innerHTML = statusButtons(it);
+    $(".listchips", dlg).innerHTML = listButtons();
+    (seasons || []).forEach((s) => {
+      const box = $(`details[data-season="${s.n}"]`, dlg), seen = seenIn(s, it);
+      $(".sc", box).textContent = `${seen}/${s.count}`;
+      $("[data-markseason]", box).textContent = markLabel(s, seen);
+    });
+    dlg.querySelectorAll("[data-ep]").forEach((c) => { c.checked = !!it?.watched?.[c.dataset.ep]; });
   }
 
   function statusText(d) {
@@ -380,7 +421,7 @@ async function openDetail(type, id) {
   }
 
   function seasonRow(s, it) {
-    const seen = Array.from({ length: s.count }, (_, i) => it?.watched?.[`s${s.n}e${i + 1}`]).filter(Boolean).length;
+    const seen = seenIn(s, it);
     const aired = seasonAired(s);
     const tag = aired >= s.count ? `<span class="tag ok">Completa</span>` : aired > 0 ? `<span class="tag">En emisión · ${aired}/${s.count}</span>` : `<span class="tag">Próximamente</span>`;
     return `
@@ -390,7 +431,7 @@ async function openDetail(type, id) {
           <span class="sc">${seen}/${s.count}</span>
         </summary>
         <div class="eps" id="eps-${s.n}"><p class="hint">Cargando episodios…</p></div>
-        <button class="small" data-markseason="${s.n}">${seen === s.count ? "Desmarcar temporada" : "Marcar temporada como vista"}</button>
+        <button class="small" data-markseason="${s.n}">${markLabel(s, seen)}</button>
       </details>`;
   }
 
@@ -422,6 +463,7 @@ async function openDetail(type, id) {
   }
 
   draw();
+  refreshDetail = refresh;
   dlg.onclick = async (ev) => {
     const t = ev.target;
     if (t === dlg || t.closest("[data-close]")) return dlg.close();
@@ -429,7 +471,6 @@ async function openDetail(type, id) {
     const nl = t.closest("[data-newlist]");
     if (tl && tl.startsWith("s:")) {
       await store.setSharedItem(tl.slice(2), key, inList(tl, key) ? null : briefOf(base));
-      redrawKeepingOpen();
       return;
     }
     if (tl || nl) {
@@ -443,7 +484,6 @@ async function openDetail(type, id) {
         ...(seasons ? { seasons: seasons.map(({ n, count }) => ({ n, count })), total } : {}) };
       const has = (cur.lists || []).includes(name);
       await store.put({ ...cur, lists: has && tl ? cur.lists.filter((x) => x !== name) : [...new Set([...(cur.lists || []), name])] });
-      redrawKeepingOpen();
       return;
     }
     const st = t.closest("[data-status]")?.dataset.status;
@@ -451,8 +491,6 @@ async function openDetail(type, id) {
       if (st === "remove") await store.remove(key);
       else await store.put({ ...(item() || { ...base, addedAt: Date.now(), watched: {} }), ...base,
         ...(seasons ? { seasons: seasons.map(({ n, count }) => ({ n, count })), total } : {}), status: st });
-      const open = [...dlg.querySelectorAll("details[open]")].map((x) => x.dataset.season);
-      draw(); open.forEach((n) => { const el = $(`details[data-season="${n}"]`, dlg); el.open = true; });
       return;
     }
     const ms = t.closest("[data-markseason]")?.dataset.markseason;
@@ -461,24 +499,14 @@ async function openDetail(type, id) {
       const it = item();
       const allSeen = Array.from({ length: s.count }, (_, i) => it?.watched?.[`s${s.n}e${i + 1}`]).every(Boolean);
       await setWatched(Object.fromEntries(Array.from({ length: s.count }, (_, i) => [`s${s.n}e${i + 1}`, !allSeen])));
-      redrawKeepingOpen();
     }
   };
   dlg.onchange = async (ev) => {
     const k = ev.target.dataset?.ep;
     if (!k) return;
     await setWatched({ [k]: ev.target.checked });
-    redrawKeepingOpen();
   };
   currentLoadEpisodes = loadEpisodes;
-
-  function redrawKeepingOpen() {
-    const open = [...dlg.querySelectorAll("details[open]")].map((x) => x.dataset.season);
-    const scroll = $(".sheet", dlg).scrollTop;
-    draw();
-    open.forEach((n) => { $(`details[data-season="${n}"]`, dlg).open = true; });
-    $(".sheet", dlg).scrollTop = scroll;
-  }
 }
 
 const fmtDate = (s) => new Date(s).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" });
@@ -525,6 +553,7 @@ function openSettings() {
     settings = { ...settings, platforms: chosen };
     store.saveSettings(settings).catch((e) => alertBox(`No se pudieron guardar los ajustes: ${e.message}`));
     tmdb.setMyPlatforms(chosen);
+    newsCache = null;
     renderList();
   };
   dlg.showModal();
@@ -606,7 +635,7 @@ function startWith(s) {
   settings = { platforms: DEFAULT_PLATFORMS, ...(store.getSettings() || {}) };
   tmdb.setMyPlatforms(settings.platforms);
   document.body.classList.remove("locked");
-  store.subscribe(() => { newsCache = null; if (!$("#detail").open) renderList(); });
+  store.subscribe(() => { if (newsCache) newsCache.stale = true; if ($("#detail").open) refreshDetail?.(); else renderList(); });
 }
 
 function showLogin(message = "") {
